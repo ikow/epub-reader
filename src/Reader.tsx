@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import ePub, { type EpubBook, type EpubRendition, type EpubTocItem } from 'epubjs';
 import {
   ArrowLeft,
@@ -6,8 +6,11 @@ import {
   ChevronRight,
   List,
   Loader2,
+  Maximize,
+  Minimize,
   Moon,
   Sun,
+  X,
 } from 'lucide-react';
 import { getBook, updateBook } from './db';
 import type { BookRecord, ReaderSettings, ReaderTheme, TocItem } from './types';
@@ -72,6 +75,62 @@ export default function Reader({
   const [progress, setProgress] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isTocOpen, setIsTocOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const toggleFullscreen = useCallback(async () => {
+    const goingIn = !isFullscreen;
+    if (goingIn) {
+      try {
+        await document.documentElement.requestFullscreen?.();
+      } catch {
+        // iOS Safari and others without document fullscreen — fall back to CSS-only mode.
+      }
+      setIsFullscreen(true);
+    } else {
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen?.();
+        }
+      } catch {
+        // ignore
+      }
+      setIsFullscreen(false);
+    }
+  }, [isFullscreen]);
+
+  useEffect(() => {
+    const handler = () => {
+      // Sync our state with the browser if user exits via Esc / system gesture.
+      if (!document.fullscreenElement) {
+        setIsFullscreen((prev) => (prev && document.fullscreenEnabled ? false : prev));
+      }
+    };
+    document.addEventListener('fullscreenchange', handler);
+    return () => document.removeEventListener('fullscreenchange', handler);
+  }, []);
+
+  // Keyboard shortcuts: arrow keys to navigate, F for fullscreen, Escape closes drawer.
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+      if (event.key === 'ArrowRight' || event.key === ' ') {
+        event.preventDefault();
+        void renditionRef.current?.next();
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        void renditionRef.current?.prev();
+      } else if (event.key === 'f' || event.key === 'F') {
+        void toggleFullscreen();
+      } else if (event.key === 'Escape' && isTocOpen) {
+        setIsTocOpen(false);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isTocOpen, toggleFullscreen]);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -188,22 +247,53 @@ export default function Reader({
 
   async function goTo(href: string) {
     await renditionRef.current?.display(href);
+    setIsTocOpen(false);
   }
 
-  return (
-    <main className="reader-shell">
-      <header className="reader-toolbar">
-        <button type="button" className="icon-text-button" onClick={onBack}>
-          <ArrowLeft size={18} aria-hidden="true" />
-          Library
-        </button>
+  const shellClass = `reader-shell${isFullscreen ? ' is-fullscreen' : ''}`;
 
-        <div className="reader-title">
-          <h1>{title}</h1>
-          <p>{book?.fileName}</p>
+  return (
+    <main className={shellClass}>
+      <header className="reader-toolbar">
+        <div className="toolbar-row toolbar-row--primary">
+          <button
+            type="button"
+            className="icon-text-button"
+            onClick={onBack}
+            aria-label="Back to library"
+          >
+            <ArrowLeft size={18} aria-hidden="true" />
+            <span className="hide-on-narrow">Library</span>
+          </button>
+
+          <div className="reader-title">
+            <h1>{title}</h1>
+          </div>
+
+          <div className="toolbar-actions">
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setIsTocOpen((open) => !open)}
+              aria-label={isTocOpen ? 'Close contents' : 'Open contents'}
+              aria-pressed={isTocOpen}
+              disabled={toc.length === 0}
+            >
+              <List size={18} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => void toggleFullscreen()}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              aria-pressed={isFullscreen}
+            >
+              {isFullscreen ? <Minimize size={18} aria-hidden="true" /> : <Maximize size={18} aria-hidden="true" />}
+            </button>
+          </div>
         </div>
 
-        <div className="reader-settings" aria-label="Reading settings">
+        <div className="reader-settings toolbar-row toolbar-row--settings" aria-label="Reading settings">
           <div className="segmented-control compact" aria-label="Theme">
             {(['light', 'sepia', 'dark'] as ReaderTheme[]).map((theme) => (
               <button
@@ -232,10 +322,22 @@ export default function Reader({
       </header>
 
       <div className="reader-layout">
-        <aside className="toc-panel" aria-labelledby="toc-heading">
+        <aside
+          className={`toc-panel${isTocOpen ? ' is-open' : ''}`}
+          aria-labelledby="toc-heading"
+          aria-hidden={!isTocOpen}
+        >
           <div className="toc-heading">
             <List size={18} aria-hidden="true" />
             <h2 id="toc-heading">Contents</h2>
+            <button
+              type="button"
+              className="icon-button toc-close"
+              onClick={() => setIsTocOpen(false)}
+              aria-label="Close contents"
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
           </div>
           {toc.length > 0 ? (
             <nav>
@@ -254,6 +356,14 @@ export default function Reader({
             <p>No table of contents found.</p>
           )}
         </aside>
+        {isTocOpen && (
+          <button
+            type="button"
+            className="toc-scrim"
+            aria-label="Close contents"
+            onClick={() => setIsTocOpen(false)}
+          />
+        )}
 
         <section className="reading-stage" aria-label="Book pages">
           {isLoading ? (
@@ -264,13 +374,31 @@ export default function Reader({
           ) : null}
           {error ? <div className="reader-status error">{error}</div> : null}
           <div ref={containerRef} className="epub-container" />
+          <button
+            type="button"
+            className="page-tap page-tap--prev"
+            aria-label="Previous page"
+            onClick={() => void renditionRef.current?.prev()}
+          />
+          <button
+            type="button"
+            className="page-tap page-tap--next"
+            aria-label="Next page"
+            onClick={() => void renditionRef.current?.next()}
+          />
         </section>
       </div>
 
       <footer className="reader-footer">
-        <button type="button" onClick={() => void renditionRef.current?.prev()} disabled={!!error}>
+        <button
+          type="button"
+          className="icon-text-button footer-nav"
+          onClick={() => void renditionRef.current?.prev()}
+          disabled={!!error}
+          aria-label="Previous page"
+        >
           <ChevronLeft size={18} aria-hidden="true" />
-          Previous
+          <span className="hide-on-narrow">Previous</span>
         </button>
         <div className="reader-progress" aria-label={`${Math.round(progress * 100)}% read`}>
           <span>{Math.round(progress * 100)}%</span>
@@ -278,11 +406,28 @@ export default function Reader({
             <span style={{ width: `${Math.round(progress * 100)}%` }} />
           </div>
         </div>
-        <button type="button" onClick={() => void renditionRef.current?.next()} disabled={!!error}>
-          Next
+        <button
+          type="button"
+          className="icon-text-button footer-nav"
+          onClick={() => void renditionRef.current?.next()}
+          disabled={!!error}
+          aria-label="Next page"
+        >
+          <span className="hide-on-narrow">Next</span>
           <ChevronRight size={18} aria-hidden="true" />
         </button>
       </footer>
+
+      {isFullscreen && (
+        <button
+          type="button"
+          className="fullscreen-exit"
+          onClick={() => void toggleFullscreen()}
+          aria-label="Exit fullscreen"
+        >
+          <Minimize size={18} aria-hidden="true" />
+        </button>
+      )}
     </main>
   );
 }
