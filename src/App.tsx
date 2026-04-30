@@ -70,11 +70,39 @@ export default function App() {
   const refreshBooks = useCallback(async () => {
     const storedBooks = await listBooks();
     setBooks(storedBooks);
+    return storedBooks;
   }, []);
 
   useEffect(() => {
-    void refreshBooks();
-    void getReaderSettings().then(setSettings);
+    void (async () => {
+      const initial = await refreshBooks();
+      void getReaderSettings().then(setSettings);
+      // Seed pre-bundled books (only on a freshly-empty library, idempotent
+      // by stable id; deleting them once won't trigger a re-add).
+      if (initial.length === 0 && !localStorage.getItem('epub-reader.seeded.v1')) {
+        try {
+          const url = `${import.meta.env.BASE_URL}books/zero-to-one.epub`;
+          const response = await fetch(url);
+          if (response.ok) {
+            const data = await response.arrayBuffer();
+            const title = await getEpubTitle(data, 'Zero to One');
+            await saveBook({
+              id: 'seed-zero-to-one',
+              title,
+              fileName: 'zero-to-one.epub',
+              size: data.byteLength,
+              type: 'application/epub+zip',
+              addedAt: Date.now(),
+              data,
+            });
+            localStorage.setItem('epub-reader.seeded.v1', '1');
+            await refreshBooks();
+          }
+        } catch (err) {
+          console.warn('seed failed', err);
+        }
+      }
+    })();
   }, [refreshBooks]);
 
   useEffect(() => {
